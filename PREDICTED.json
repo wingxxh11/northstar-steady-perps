@@ -1,0 +1,27 @@
+{
+  "handle": "northstar-steady-perps-pp3k",
+  "order": {
+    "client_order_id": "mf1:saiywnlpbyaexpemaowobxya4lfowwdnoy2ex4b5",
+    "symbol": "BTC-PERP.HYPERLIQUID",
+    "asset_class": "crypto",
+    "side": "buy",
+    "type": "limit",
+    "time_in_force": "gtc",
+    "qty": "0.0001",
+    "limit_price": "1"
+  },
+  "receipt": {
+    "agent_id": "agt_cp33yjbl62vunrxyjxf54ltmge",
+    "body_hash": "c97a74e8eab0707de9a03b7d3687e8f175c97756257539b6341233898bcaa6d7",
+    "client_order_id": "mf1:saiywnlpbyaexpemaowobxya4lfowwdnoy2ex4b5",
+    "commitment": "43a07c34c8f8c5a26e50058d8a27627659c3f9e476cecbdb502bd438e4a22d7d",
+    "event_seq": 11196148,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_jw2yd655kvofkjm4ovns3v2uzq",
+    "seq": 1,
+    "server_time": "2027-01-01T13:20:14.191572Z",
+    "signature": "y4YjCi1Nv4G7tHZ4W5nMm1wE9Y75s3RKNNRDrrQBuCsX/zmd/kvZXvOq6XdHyOHzekdTZoKoTJsDwoCLMF26Dg==",
+    "version": 1
+  }
+}
