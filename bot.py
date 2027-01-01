@@ -15,6 +15,25 @@ def _to_float(value, default=0.0):
     except (TypeError, ValueError):
         return default
 
+def _to_price(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+def _unwrap_positions(positions):
+    if isinstance(positions, dict):
+        positions = positions.get("items", positions.get("positions", []))
+    if not isinstance(positions, list):
+        return []
+    return [p for p in positions if isinstance(p, dict)]
+
 def _curl_available():
     return shutil.which(CURL_BIN) is not None
 
@@ -123,13 +142,13 @@ def main():
 
     status, acct = api("GET", "/v1/account", key)
     status, positions = api("GET", "/v1/positions", key)
-    positions = positions if isinstance(positions, list) else []
+    positions = _unwrap_positions(positions)
 
     equity, day_open = _parse_equity(acct, st)
     if "day_open_equity" not in st:
         st["day_open_equity"] = day_open
 
-    from strategy import should_flatten, flatten_orders, target_notionals, momentum, rebalance_orders
+    from strategy import should_flatten, flatten_orders, target_notionals, momentum, rebalance_orders, slug_of_symbol
 
     # fetch prices per slug
     slugs = ["btc","eth","sol","xrp","doge","ada","near","sui","uni","hype","zec"]
@@ -141,24 +160,28 @@ def main():
         prices = []
         for p in pts:
             if isinstance(p, dict):
-                prices.append(p.get("price", p.get("close", p.get("value"))))
+                raw = p.get("price", p.get("close", p.get("value")))
             else:
-                prices.append(p)
-        prices = [x for x in prices if isinstance(x, (int, float)) and not isinstance(x, bool)]
+                raw = p
+            val = _to_price(raw)
+            if val is not None:
+                prices.append(val)
         momenta[slug] = momentum(prices)
 
     # current signed notionals
     current = {}
     for p in positions:
-        slug = p.get("slug")
+        slug = p.get("slug") or slug_of_symbol(p.get("symbol"))
+        if not slug:
+            continue
         qty = _to_float(p.get("qty", 0))
         mv = abs(_to_float(p.get("market_value", 0)))
         current[slug] = (1 if qty >= 0 else -1) * mv
 
     if should_flatten(equity, day_open):
-        orders = flatten_orders([{"slug": p.get("slug"), "qty": p.get("qty",0)} for p in positions])
+        orders = flatten_orders(positions)
     elif args.flatten:
-        orders = flatten_orders([{"slug": p.get("slug"), "qty": p.get("qty",0)} for p in positions])
+        orders = flatten_orders(positions)
     else:
         targets = target_notionals(equity, momenta)
         orders = rebalance_orders(current, targets)
@@ -173,6 +196,7 @@ def main():
         tag = order_tag(commit8, n)
         payload = {"client_order_id": tag, "asset_class": "crypto",
                    "time_in_force": "day", **o}
+
         if args.dry_run:
             print(payload)
             # revert counter

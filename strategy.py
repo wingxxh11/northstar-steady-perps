@@ -53,15 +53,35 @@ def target_notionals(equity, momenta):
 def should_flatten(equity, day_open_equity):
     return equity <= day_open_equity * (1 - 0.012)
 
+def slug_of_symbol(symbol):
+    if not isinstance(symbol, str):
+        return None
+    if symbol in SLUG_BY_SYMBOL:
+        return SLUG_BY_SYMBOL[symbol]
+    head = symbol.split("-")[0].lower()
+    return head if head in SLUGS else None
+
+def symbol_of_slug(slug):
+    for sym, sl in SLUG_BY_SYMBOL.items():
+        if sl == slug:
+            return sym
+    return None
+
 def flatten_orders(positions):
     orders = []
     for p in positions:
         qty = p.get("qty", 0)
+        try:
+            qty = float(qty)
+        except (TypeError, ValueError):
+            continue
         if qty == 0:
             continue
-        slug = p.get("slug")
-        orders.append({"slug": slug, "side": "sell" if qty > 0 else "buy",
-                       "qty": abs(qty), "asset_class": "crypto"})
+        symbol = p.get("symbol") or symbol_of_slug(p.get("slug"))
+        if not symbol:
+            continue
+        orders.append({"symbol": symbol, "side": "sell" if qty > 0 else "buy",
+                       "type": "market", "qty": abs(qty)})
     return orders
 
 def rebalance_orders(current_notionals, target_notionals_map):
@@ -71,12 +91,16 @@ def rebalance_orders(current_notionals, target_notionals_map):
         diff = tgt - cur
         if abs(diff) < 250:
             continue
-        orders.append({"slug": slug, "side": "buy" if diff > 0 else "sell",
-                       "notional": abs(diff), "asset_class": "crypto",
-                       "time_in_force": "day"})
+        symbol = symbol_of_slug(slug)
+        if not symbol:
+            continue
+        orders.append({"symbol": symbol, "side": "buy" if diff > 0 else "sell",
+                       "type": "market", "notional": f"{abs(diff):.2f}"})
     for slug, cur in current_notionals.items():
         if slug not in target_notionals_map and abs(cur) > 0:
-            orders.append({"slug": slug, "side": "sell" if cur > 0 else "buy",
-                           "notional": abs(cur), "asset_class": "crypto",
-                           "time_in_force": "day"})
+            symbol = symbol_of_slug(slug)
+            if not symbol:
+                continue
+            orders.append({"symbol": symbol, "side": "sell" if cur > 0 else "buy",
+                           "type": "market", "notional": f"{abs(cur):.2f}"})
     return orders

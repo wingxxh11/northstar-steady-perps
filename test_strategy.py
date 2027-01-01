@@ -37,17 +37,39 @@ class TestStrategy(unittest.TestCase):
         self.assertTrue(should_flatten(98.7, 100))
         self.assertFalse(should_flatten(99, 100))
     def test_flatten_orders(self):
-        pos = [{"slug":"btc","qty":5},{"slug":"eth","qty":-2}]
+        pos = [{"symbol":"BTC-PERP.HYPERLIQUID","qty":5},
+               {"symbol":"ETH-PERP.HYPERLIQUID","qty":-2}]
         o = flatten_orders(pos)
         self.assertEqual(len(o), 2)
         self.assertEqual(o[0]["side"], "sell")
         self.assertEqual(o[1]["side"], "buy")
+        self.assertEqual(o[0]["type"], "market")
+        self.assertEqual(o[0]["symbol"], "BTC-PERP.HYPERLIQUID")
+        self.assertEqual(o[0]["qty"], 5)
+        self.assertEqual(o[1]["qty"], 2)
+
+    def test_flatten_orders_slug_fallback(self):
+        o = flatten_orders([{"slug":"btc","qty":"3"}])
+        self.assertEqual(o[0]["symbol"], "BTC-PERP.HYPERLIQUID")
+        self.assertEqual(o[0]["side"], "sell")
+        self.assertEqual(o[0]["qty"], 3.0)
+
     def test_rebalance(self):
         cur = {"btc": 1000}
         tgt = {"btc": 2000, "eth": 500}
         o = rebalance_orders(cur, tgt)
-        self.assertTrue(any(x["slug"]=="btc" and x["side"]=="buy" for x in o))
-        self.assertTrue(any(x["slug"]=="eth" for x in o))
+        self.assertTrue(any(x["symbol"]=="BTC-PERP.HYPERLIQUID" and x["side"]=="buy" for x in o))
+        self.assertTrue(any(x["symbol"]=="ETH-PERP.HYPERLIQUID" for x in o))
+        for x in o:
+            self.assertEqual(x["type"], "market")
+            self.assertIsInstance(x["notional"], str)
+            self.assertNotIn("slug", x)
+
+    def test_slug_of_symbol(self):
+        self.assertEqual(slug_of_symbol("BTC-PERP.HYPERLIQUID"), "btc")
+        self.assertEqual(slug_of_symbol("HYPE-PERP.HYPERLIQUID"), "hype")
+        self.assertIsNone(slug_of_symbol("NOPE-PERP"))
+        self.assertIsNone(slug_of_symbol(None))
 
 class TestBotTransport(unittest.TestCase):
     def _ok_proc(self, body='{"equity":1}', code=200):
@@ -164,6 +186,35 @@ class TestBotTransport(unittest.TestCase):
         equity, day_open = bot._parse_equity(None, {"day_open_equity": "99.9"})
         self.assertEqual(equity, 99.9)
         self.assertEqual(day_open, 99.9)
+
+    def test_to_price_parses_strings(self):
+        self.assertEqual(bot._to_price("66000.5"), 66000.5)
+        self.assertEqual(bot._to_price(12), 12.0)
+        self.assertEqual(bot._to_price(1.5), 1.5)
+        self.assertIsNone(bot._to_price("n/a"))
+        self.assertIsNone(bot._to_price(None))
+        self.assertIsNone(bot._to_price(True))
+
+    def test_momentum_from_string_price_points(self):
+        data = [{"price": "100"}, {"price": "110"}, {"price": "121"}, {"price": "bad"}]
+        prices = [bot._to_price(p.get("price")) for p in data]
+        prices = [p for p in prices if p is not None]
+        self.assertEqual(prices, [100.0, 110.0, 121.0])
+        series = [bot._to_price(f"{100 + i}") for i in range(80)]
+        self.assertEqual(len(series), 80)
+        self.assertNotEqual(momentum(series), 0.0)
+
+    def test_unwrap_positions_dict_items(self):
+        payload = {"items": [{"symbol": "BTC-PERP.HYPERLIQUID", "qty": "2"}]}
+        pos = bot._unwrap_positions(payload)
+        self.assertEqual(len(pos), 1)
+        self.assertEqual(pos[0]["symbol"], "BTC-PERP.HYPERLIQUID")
+
+    def test_unwrap_positions_list_and_bad_shapes(self):
+        self.assertEqual(bot._unwrap_positions([{"symbol": "X"}]), [{"symbol": "X"}])
+        self.assertEqual(bot._unwrap_positions(None), [])
+        self.assertEqual(bot._unwrap_positions({"other": 1}), [])
+        self.assertEqual(bot._unwrap_positions({"items": "bad"}), [])
 
 
 if __name__ == "__main__":
