@@ -1,24 +1,105 @@
-import os, json, argparse, urllib.request, urllib.error
+import os, json, argparse, urllib.request, urllib.error, subprocess, shutil
 
 API_BASE = "https://api.predicted.gg"
+CURL_BIN = "curl"
+MAX_GET_ATTEMPTS = 4
+PRICE_WINDOW = "7d"
 
 def env(name, default=None):
     v = os.environ.get(name, default)
     return v
 
-def api(method, path, key, data=None):
-    url = API_BASE + path
+def _to_float(value, default=0.0):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+def _curl_available():
+    return shutil.which(CURL_BIN) is not None
+
+def _curl_request(method, url, key, body=None):
+    args = [CURL_BIN, "-sS", "-X", method, "-H", "Authorization: Bearer " + key]
+    if body is not None:
+        args += ["-H", "Content-Type: application/json", "--data-binary", "@-"]
+    args += ["-w", "\n%{http_code}", url]
+    proc = subprocess.run(
+        args,
+        input=body.encode() if body is not None else None,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        return 0, None
+    out = (proc.stdout or b"").decode(errors="replace")
+    sep = out.rfind("\n")
+    if sep < 0:
+        return 0, None
+    raw_body, raw_status = out[:sep], out[sep + 1:].strip()
+    try:
+        status = int(raw_status)
+    except ValueError:
+        return 0, None
+    payload = None
+    if raw_body:
+        try:
+            payload = json.loads(raw_body)
+        except ValueError:
+            payload = None
+    return status, payload
+
+def _urllib_request(method, url, key, body=None):
     req = urllib.request.Request(url, method=method)
     req.add_header("Authorization", "Bearer " + key)
-    if data is not None:
-        b = json.dumps(data).encode()
+    if body is not None:
         req.add_header("Content-Type", "application/json")
-        req.data = b
+        req.data = body.encode()
     try:
         with urllib.request.urlopen(req) as r:
-            return r.status, json.loads(r.read().decode())
+            raw = r.read().decode()
+            return r.status, (json.loads(raw) if raw else None)
     except urllib.error.HTTPError as e:
         return e.code, None
+    except Exception:
+        return 0, None
+
+def _http(method, url, key, body=None):
+    if _curl_available():
+        try:
+            return _curl_request(method, url, key, body)
+        except Exception:
+            pass
+    return _urllib_request(method, url, key, body)
+
+def api(method, path, key, data=None):
+    url = API_BASE + path
+    method = method.upper()
+    body = json.dumps(data) if data is not None else None
+    attempts = MAX_GET_ATTEMPTS if method == "GET" else 1
+    status, payload = 0, None
+    for _ in range(attempts):
+        try:
+            status, payload = _http(method, url, key, body)
+        except Exception:
+            status, payload = 0, None
+        if 200 <= status < 300:
+            return status, payload
+    if method == "GET":
+        return 0, None
+    return status, payload
+
+def price_path(slug):
+    return f"/v1/assets/crypto/{slug}/prices?window={PRICE_WINDOW}"
+
+def _parse_equity(acct, st):
+    acct = acct if isinstance(acct, dict) else {}
+    equity = _to_float(acct.get("equity", 0))
+    if "equity" not in acct:
+        equity = _to_float(st.get("day_open_equity", 0))
+    if "day_open_equity" in st:
+        day_open = _to_float(st.get("day_open_equity"), equity)
+    else:
+        day_open = equity
+    return equity, day_open
 
 def load_state(path):
     if os.path.exists(path):
@@ -41,14 +122,12 @@ def main():
     st = load_state(state_file)
 
     status, acct = api("GET", "/v1/account", key)
-    equity = acct.get("equity", 0) if acct else 0
     status, positions = api("GET", "/v1/positions", key)
-    positions = positions or []
+    positions = positions if isinstance(positions, list) else []
 
-    # day open equity from state
-    day_open = st.get("day_open_equity", equity)
+    equity, day_open = _parse_equity(acct, st)
     if "day_open_equity" not in st:
-        st["day_open_equity"] = equity
+        st["day_open_equity"] = day_open
 
     from strategy import should_flatten, flatten_orders, target_notionals, momentum, rebalance_orders
 
@@ -56,7 +135,7 @@ def main():
     slugs = ["btc","eth","sol","xrp","doge","ada","near","sui","uni","hype","zec"]
     momenta = {}
     for slug in slugs:
-        stc, data = api("GET", f"/v1/assets/crypto/{slug}/prices", key)
+        stc, data = api("GET", price_path(slug), key)
         pts = data if isinstance(data, list) else (data or {}).get("points", []) if data else []
         # normalize to list of numbers if points are objects
         prices = []
@@ -65,14 +144,15 @@ def main():
                 prices.append(p.get("price", p.get("close", p.get("value"))))
             else:
                 prices.append(p)
+        prices = [x for x in prices if isinstance(x, (int, float)) and not isinstance(x, bool)]
         momenta[slug] = momentum(prices)
 
     # current signed notionals
     current = {}
     for p in positions:
         slug = p.get("slug")
-        qty = p.get("qty", 0)
-        mv = abs(p.get("market_value", 0))
+        qty = _to_float(p.get("qty", 0))
+        mv = abs(_to_float(p.get("market_value", 0)))
         current[slug] = (1 if qty >= 0 else -1) * mv
 
     if should_flatten(equity, day_open):
